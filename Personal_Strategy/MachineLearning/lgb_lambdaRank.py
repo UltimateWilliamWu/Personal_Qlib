@@ -17,7 +17,7 @@ LABEL_EXPR = ["Ref($close, -5)/$close - 1"]
 QLIB_DATA_URI = os.path.join("..", "..", "qlib_data", "cn_data")
 INSTRUMENTS = "csi800"
 REGION = "cn"
-MODEL_PATH = "results/lgb_model_CSI800_ltr_v3.pkl"
+MODEL_PATH = "results/lgb_model_CSI800_ltr.pkl"
 
 HORIZON = 5  # future 5-day return
 
