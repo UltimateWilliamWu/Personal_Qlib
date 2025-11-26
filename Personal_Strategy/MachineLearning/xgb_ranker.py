@@ -1,0 +1,226 @@
+import os
+from typing import List, Tuple
+
+import joblib
+import numpy as np
+import pandas as pd
+import xgboost as xgb
+import optuna
+from optuna.samplers import TPESampler
+
+from qlib import init as qlib_init
+from qlib.data import D
+from qlib.data.dataset import DatasetH
+from qlib.data.dataset.handler import DataHandlerLP
+from qlib.contrib.data.handler import Alpha158
+
+# -------- Config --------
+LABEL_EXPR = ["Ref($close, -5)/$close - 1"]
+QLIB_DATA_URI = os.path.join("..", "..", "qlib_data", "cn_data")
+INSTRUMENTS = "csi800"
+REGION = "cn"
+MODEL_PATH = "results/xgb_ranker.pkl"
+
+HORIZON = 5
+CV_SPLITS = 3
+EMBARGO_DAYS = 5
+
+TRAIN_START = "2020-01-01"
+VALID_START = "2025-01-01"
+VALID_MID = "2025-08-31"
+VALID_END = "2025-10-24"
+
+
+# -------- Calendar helpers --------
+def shift_trading_day(date_str: str, offset: int) -> str:
+    cal = pd.Index(D.calendar(start_time=TRAIN_START, end_time=VALID_END, freq="day"))
+    if len(cal) == 0:
+        raise ValueError("Empty trading calendar, please run qlib.init with correct data path.")
+    ts = pd.Timestamp(date_str)
+    pos = cal.searchsorted(ts, side="right") - 1
+    if pos < 0:
+        raise ValueError(f"{date_str} has no prior trading day in calendar range.")
+    pos_target = pos + offset
+    if pos_target < 0 or pos_target >= len(cal):
+        raise ValueError(f"{date_str} offset {offset} out of calendar range.")
+    return str(cal[pos_target].date())
+
+
+def safe_segments() -> dict:
+    train_end_safe = shift_trading_day(VALID_START, -HORIZON)
+    valid_tune_end_safe = shift_trading_day(VALID_MID, -HORIZON)
+    valid_eval_end_safe = shift_trading_day(VALID_END, -HORIZON)
+    return {
+        "train": (TRAIN_START, train_end_safe),
+        "valid_tune": (VALID_START, valid_tune_end_safe),
+        "valid_eval": (VALID_MID, valid_eval_end_safe),
+    }
+
+
+# -------- Data prep --------
+def _safe_rank_bins(y: pd.Series, bins: int = 5) -> pd.Series:
+    y = y.fillna(0)
+    if len(y.unique()) < bins:
+        return pd.Series([bins // 2] * len(y), index=y.index, dtype="int32")
+    ranked = y.rank(method="first")
+    labels = pd.qcut(ranked, bins, labels=False, duplicates="drop")
+    return labels.fillna(bins // 2).astype("int32")
+
+
+def prepare_data(dataset: DatasetH, segment: str, bins: int = 5) -> Tuple[np.ndarray, np.ndarray, List[int], List[Tuple[str, int, int]]]:
+    df = dataset.prepare(segment, col_set=["feature", "label"], data_key=DataHandlerLP.DK_L)
+    X_list, y_list, groups, day_slices = [], [], [], []
+    offset = 0
+    for day, df_day in df.groupby(level=0):
+        X_day = df_day["feature"].astype("float32").values
+        y_raw = df_day["label"]
+        if isinstance(y_raw, pd.DataFrame):
+            y_raw = y_raw.iloc[:, 0]
+        y_day = _safe_rank_bins(y_raw, bins=bins).values.astype("int32")
+        if len(y_day) == 0:
+            continue
+        X_list.append(X_day)
+        y_list.append(y_day)
+        groups.append(len(y_day))
+        day_slices.append((day, offset, offset + len(y_day)))
+        offset += len(y_day)
+    X = np.vstack(X_list).astype("float32")
+    y = np.concatenate(y_list).astype("int32")
+    return X, y, groups, day_slices
+
+
+def build_handler(end_time: str):
+    segs = safe_segments()
+    handler = Alpha158(
+        start_time=TRAIN_START,
+        end_time=end_time,
+        instruments=INSTRUMENTS,
+        fit_start_time=TRAIN_START,
+        fit_end_time=segs["train"][1],
+        label=LABEL_EXPR,
+    )
+    handler.fetch()
+    return handler
+
+
+def _build_purged_cv(day_slices, embargo_days: int, n_splits: int):
+    n_days = len(day_slices)
+    fold_sizes = np.full(n_splits, n_days // n_splits, dtype=int)
+    fold_sizes[: n_days % n_splits] += 1
+    starts = np.concatenate(([0], np.cumsum(fold_sizes)[:-1]))
+    folds = []
+    for i in range(n_splits):
+        val_start_day = starts[i]
+        val_end_day = val_start_day + fold_sizes[i]
+        train_days = []
+        for d in range(n_days):
+            if (d >= val_start_day - embargo_days) and (d < val_end_day + embargo_days):
+                continue
+            train_days.append(d)
+
+        def _idx_from_days(days):
+            idxs = [np.arange(day_slices[d][1], day_slices[d][2]) for d in days]
+            return np.concatenate(idxs) if idxs else np.array([], dtype=int)
+
+        def _groups_from_days(days):
+            return [day_slices[d][2] - day_slices[d][1] for d in days]
+
+        train_idx = _idx_from_days(train_days)
+        val_idx = _idx_from_days(range(val_start_day, val_end_day))
+        train_group = _groups_from_days(train_days)
+        val_group = _groups_from_days(range(val_start_day, val_end_day))
+        folds.append((train_idx, val_idx, train_group, val_group))
+    return folds
+
+
+# -------- Train --------
+def train_model(model_path: str):
+    segs = safe_segments()
+    handler = build_handler(end_time=segs["valid_eval"][1])
+    dataset = DatasetH(handler=handler, segments={
+        "train": segs["train"],
+        "valid_tune": segs["valid_tune"],
+    })
+    print("[prepare] train...")
+    X_train, y_train, g_train, slices_train = prepare_data(dataset, "train", bins=5)
+    print("[prepare] valid_tune...")
+    X_valid, y_valid, g_valid, slices_valid = prepare_data(dataset, "valid_tune", bins=5)
+
+    X_all = np.vstack([X_train, X_valid]).astype("float32")
+    y_all = np.concatenate([y_train, y_valid]).astype("int32")
+    g_all = np.concatenate([g_train, g_valid]).astype("int32")
+
+    offset = len(y_train)
+    slices_valid_adj = [(d, s + offset, e + offset) for (d, s, e) in slices_valid]
+    all_slices = slices_train + slices_valid_adj
+    cv_folds = _build_purged_cv(all_slices, embargo_days=EMBARGO_DAYS, n_splits=CV_SPLITS)
+
+    def objective(trial):
+        params = {
+            "objective": "rank:ndcg",
+            "eval_metric": "ndcg@10",
+            "max_depth": trial.suggest_int("max_depth", 5, 10),
+            "eta": trial.suggest_float("eta", 0.02, 0.2, log=True),
+            "subsample": trial.suggest_float("subsample", 0.7, 1.0),
+            "colsample_bytree": trial.suggest_float("colsample_bytree", 0.7, 1.0),
+            "min_child_weight": trial.suggest_float("min_child_weight", 5.0, 50.0),
+            "gamma": trial.suggest_float("gamma", 0.0, 5.0),
+            "lambda": trial.suggest_float("lambda", 1.0, 15.0),
+            "alpha": trial.suggest_float("alpha", 0.0, 5.0),
+            "n_estimators": 1500,
+            "tree_method": "hist",
+            "device": "cuda" if xgb.core._has_cuda_support() else "cpu",
+        }
+        scores = []
+        for train_idx, val_idx, train_group, val_group in cv_folds:
+            model = xgb.XGBRanker(**params)
+            model.fit(
+                X_all[train_idx], y_all[train_idx],
+                group=train_group,
+                eval_set=[(X_all[val_idx], y_all[val_idx])],
+                eval_group=[val_group],
+                verbose=False,
+                callbacks=[xgb.callback.EarlyStopping(rounds=100, save_best=True)]
+            )
+            score = model.best_score if model.best_score is not None else model.evals_result_()["validation_0"]["ndcg@10"][-1]
+            scores.append(score)
+        return float(np.mean(scores))
+
+    study = optuna.create_study(direction="maximize", sampler=TPESampler(seed=42))
+    study.optimize(objective, n_trials=30)
+    print("[tune] best params", study.best_params)
+    print("[tune] best NDCG@10", study.best_value)
+
+    best_params = study.best_params
+    best_params.update({
+        "objective": "rank:ndcg",
+        "eval_metric": "ndcg@10",
+        "n_estimators": 2000,
+        "tree_method": "hist",
+        "device": "cuda" if xgb.core._has_cuda_support() else "cpu",
+    })
+
+    model = xgb.XGBRanker(**best_params)
+    model.fit(
+        X_all, y_all,
+        group=g_all,
+        verbose=200,
+    )
+
+    os.makedirs(os.path.dirname(model_path), exist_ok=True)
+    if os.path.exists(model_path):
+        os.remove(model_path)
+    joblib.dump(model, model_path)
+    print(f"[save] model saved: {model_path}")
+    return model
+
+
+def load_model(model_path: str):
+    if not os.path.exists(model_path):
+        raise FileNotFoundError(f"model file not found: {model_path}")
+    return joblib.load(model_path)
+
+
+if __name__ == "__main__":
+    qlib_init(provider_uri=QLIB_DATA_URI, region=REGION)
+    train_model(MODEL_PATH)
