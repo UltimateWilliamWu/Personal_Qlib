@@ -12,12 +12,6 @@ from qlib.data.dataset import DatasetH
 from qlib.data.dataset.handler import DataHandlerLP
 from qlib.contrib.data.handler import Alpha158
 
-# ========= Environment / cache =========
-# Use an ASCII cache path for OpenCL/CUDA temporary files to avoid boost_compute errors.
-_default_cache = r"C:\boost_compute_cache" if os.name == "nt" else "/tmp/boost_compute_cache"
-os.environ.setdefault("BOOST_COMPUTE_CACHE_PATH", _default_cache)
-os.makedirs(os.environ["BOOST_COMPUTE_CACHE_PATH"], exist_ok=True)
-
 # ========= Config =========
 LABEL_EXPR = ["Ref($close, -5)/$close - 1"]
 QLIB_DATA_URI = os.path.join("..", "..", "qlib_data", "cn_data")

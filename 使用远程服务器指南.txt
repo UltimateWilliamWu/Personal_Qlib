@@ -1,0 +1,2 @@
+使用github获取源码需要加速
+git clone https://mirror.ghproxy.cn/https://github.com/UltimateWilliamWu/Personal_Qlib.git
