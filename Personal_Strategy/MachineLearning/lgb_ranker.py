@@ -211,7 +211,7 @@ def get_prev_trading_date(predict_date: str) -> str:
 
 def predict_positions_for_date(predict_date: str, topk: int, model_path: str):
     feature_date = get_prev_trading_date(predict_date)
-    handler = Alpha158(
+    handler = Alpha360(
         start_time=feature_date,
         end_time=feature_date,
         instruments=INSTRUMENTS,
