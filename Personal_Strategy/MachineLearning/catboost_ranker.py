@@ -166,6 +166,7 @@ def train_model(model_path: str):
             "border_count": 254,
             "random_strength": trial.suggest_float("random_strength", 0.5, 10.0),
             "task_type": "GPU",
+            "eval_metric": "NDCG:top=10",
             "verbose": False,
         }
         scores = []
@@ -174,9 +175,11 @@ def train_model(model_path: str):
             val_pool = Pool(X_all[val_idx], label=y_all[val_idx], group_id=val_gid)
             model = CatBoostRanker(**params)
             model.fit(train_pool, eval_set=val_pool, use_best_model=True, early_stopping_rounds=100)
-            # use ndcg@10
-            metrics = model.eval_metrics(val_pool, metrics=["NDCG:top=10"])
-            scores.append(np.mean(metrics["NDCG:top=10"]))
+            try:
+                scores.append(model.get_best_score()["validation"]["NDCG:top=10"])
+            except Exception:
+                metrics = model.eval_metrics(val_pool, metrics=["NDCG:top=10"])
+                scores.append(float(np.mean(metrics["NDCG:top=10"])))
         return float(np.mean(scores))
 
     study = optuna.create_study(direction="maximize", sampler=TPESampler(seed=42))
@@ -189,6 +192,7 @@ def train_model(model_path: str):
         "loss_function": "YetiRank",
         "iterations": 3000,
         "task_type": "GPU",
+        "eval_metric": "NDCG:top=10",
         "verbose": 200,
     })
 
