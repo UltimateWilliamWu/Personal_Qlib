@@ -223,6 +223,127 @@ def load_model(model_path: str):
     return joblib.load(model_path)
 
 
+# -------- Inference / Evaluation --------
+def get_prev_trading_date(predict_date: str) -> str:
+    calendar = D.calendar(end_time=predict_date, freq="day")
+    if len(calendar) < 2:
+        raise ValueError(f"cannot get previous trading date for {predict_date}")
+    if pd.Timestamp(predict_date) == calendar[-1]:
+        return calendar[-2]
+    return calendar[-1]
+
+
+def predict_positions_for_date(predict_date: str, topk: int, model_path: str):
+    feature_date = get_prev_trading_date(predict_date)
+    handler = Alpha158(
+        start_time=feature_date,
+        end_time=feature_date,
+        instruments=INSTRUMENTS,
+        fit_start_time=TRAIN_START,
+        fit_end_time=safe_segments()["train"][1],
+        label=LABEL_EXPR,
+    )
+    handler.fetch()
+    ds = DatasetH(handler=handler, segments={"infer": (feature_date, feature_date)})
+    df_infer = ds.prepare("infer", col_set="feature", data_key=DataHandlerLP.DK_I)
+    X_infer = df_infer.astype("float32").values
+
+    model = load_model(model_path)
+    scores = model.predict(X_infer)
+    pred_signal = pd.Series(scores, index=df_infer.index)
+    top_stocks = pred_signal.sort_values(ascending=False).head(topk)
+    weight = 1.0 / len(top_stocks)
+    df_result = pd.DataFrame({
+        "stock": [idx[-1] for idx in top_stocks.index],
+        "weight": weight,
+        "signal": top_stocks.values,
+        "buy_date": predict_date,
+    }).reset_index(drop=True)
+    return df_result, pred_signal
+
+
+def evaluate_on_segment(dataset: DatasetH, model, segment: str = "valid_eval", topk: int = 20, n_bins: int = 10):
+    df_seg = dataset.prepare(segment, col_set=["feature", "label"], data_key=DataHandlerLP.DK_L)
+    X_seg = df_seg["feature"].astype("float32").values
+    y_seg = df_seg["label"]
+    if isinstance(y_seg, pd.DataFrame):
+        y_seg = y_seg.iloc[:, 0]
+    pred = model.predict(X_seg)
+    res = pd.DataFrame({"pred": pred, "ret": y_seg.values}, index=df_seg.index)
+
+    def _rank_ic_one_day(d):
+        rp = d["pred"].rank(method="first")
+        rr = d["ret"].rank(method="first")
+        return rp.corr(rr)
+
+    ic_daily = res.groupby(level=0).apply(_rank_ic_one_day).dropna()
+    rank_ic_mean = float(ic_daily.mean())
+    rank_ic_std = float(ic_daily.std(ddof=1))
+    rank_ic_ir = rank_ic_mean / rank_ic_std if rank_ic_std > 0 else float("nan")
+
+    def _topk_stats_one_day(d):
+        s = d.sort_values("pred", ascending=False).head(topk)["ret"]
+        return pd.Series({"avg_ret": s.mean(), "hit_rate": (s > 0).mean()})
+
+    topk_day = res.groupby(level=0).apply(_topk_stats_one_day)
+    avg_topk_ret = float(topk_day["avg_ret"].mean())
+    avg_topk_hit = float(topk_day["hit_rate"].mean())
+
+    def _decile_spread_one_day(d, q=n_bins):
+        ranks = d["pred"].rank(method="first")
+        try:
+            buckets = pd.qcut(ranks, q, labels=False, duplicates="drop")
+        except ValueError:
+            return 0.0
+        d = d.assign(bucket=buckets)
+        top_mean = d.loc[d["bucket"] == d["bucket"].max(), "ret"].mean()
+        bot_mean = d.loc[d["bucket"] == d["bucket"].min(), "ret"].mean()
+        return float(top_mean - bot_mean)
+
+    spread_daily = res.groupby(level=0).apply(_decile_spread_one_day, q=n_bins)
+    long_short_spread = float(spread_daily.mean())
+
+    print(f"\n==== {segment} ====")
+    print(f"RankIC: {rank_ic_mean:.4f} | IR: {rank_ic_ir:.3f}")
+    print(f"Top{topk} avg future return: {avg_topk_ret:.4%}")
+    print(f"Top{topk} hit rate: {avg_topk_hit:.2%}")
+    print(f"Top-{n_bins} vs Bottom-{n_bins} spread: {long_short_spread:.4%}")
+
+    return {
+        "rank_ic_mean": rank_ic_mean,
+        "rank_ic_ir": rank_ic_ir,
+        "avg_topk_ret": avg_topk_ret,
+        "avg_topk_hit": avg_topk_hit,
+        "long_short_spread": long_short_spread,
+    }
+
+
+def market_hit_rate(dataset: DatasetH, segment: str = "valid_eval") -> float:
+    df = dataset.prepare(segment, col_set=["feature", "label"], data_key=DataHandlerLP.DK_L)
+    y = df["label"]
+    if isinstance(y, pd.DataFrame):
+        y = y.iloc[:, 0]
+    hit_rate = (y > 0).mean()
+    print(f"market up-prob in {segment}: {hit_rate:.2%}")
+    return float(hit_rate)
+
+
 if __name__ == "__main__":
     qlib_init(provider_uri=QLIB_DATA_URI, region=REGION)
-    train_model(MODEL_PATH)
+    # train if not exists; else load
+    model = train_model(MODEL_PATH) if not os.path.exists(MODEL_PATH) else load_model(MODEL_PATH)
+
+    segs = safe_segments()
+    handler = build_handler(end_time=segs["valid_eval"][1])
+    dataset = DatasetH(handler=handler, segments={
+        "train": segs["train"],
+        "valid_tune": segs["valid_tune"],
+        "valid_eval": segs["valid_eval"],
+    })
+
+    metrics = evaluate_on_segment(dataset, model, segment="valid_eval", topk=10, n_bins=10)
+    market_hr = market_hit_rate(dataset, "valid_eval")
+    print(f"Top10 hit {metrics['avg_topk_hit']:.2%} | market baseline {market_hr:.2%}")
+
+    df_pos, _ = predict_positions_for_date(VALID_END, topk=10, model_path=MODEL_PATH)
+    print(df_pos.head(20))
