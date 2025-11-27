@@ -123,6 +123,9 @@ def train_model(model_path: str):
     # Debug info: data quality
     print(f"[debug] X_train shape {X_train.shape}, nan ratio {np.isnan(X_train).mean():.6f}")
     print(f"[debug] y_train describe:\n{pd.Series(y_train).describe()}")
+    # Debug info: data quality
+    print(f"[debug] X_train shape {X_train.shape}, nan ratio {np.isnan(X_train).mean():.6f}")
+    print(f"[debug] y_train describe:\n{pd.Series(y_train).describe()}")
 
     def objective(trial):
         params = {
@@ -226,9 +229,12 @@ def predict_positions_for_date(predict_date: str, topk: int, model_path: str):
     ds = DatasetH(handler=handler, segments={"infer": (feature_date, feature_date)})
     df_infer = ds.prepare("infer", col_set="feature", data_key=DataHandlerLP.DK_I)
     X_infer = df_infer.astype("float32").values
+    # Debug inference feature/pred stats
+    print(f"[debug] X_infer shape {X_infer.shape}, nan ratio {np.isnan(X_infer).mean():.6f}")
 
     model = load_model(model_path)
     scores = model.predict(X_infer)
+    print(f"[debug] pred describe (infer {predict_date}):\n{pd.Series(scores).describe()}")
     pred_signal = pd.Series(scores, index=df_infer.index)
     top_stocks = pred_signal.sort_values(ascending=False).head(topk)
     weight = 1.0 / len(top_stocks)
