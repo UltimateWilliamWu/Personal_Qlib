@@ -30,7 +30,7 @@ TRAIN_START = "2020-01-01"
 VALID_START = "2025-01-01"
 VALID_MID = "2025-08-31"
 VALID_END = "2025-10-24"
-
+PREDICT_DATE = "2025-11-03"
 
 # -------- Calendar helpers --------
 def shift_trading_day(date_str: str, offset: int) -> str:
@@ -342,5 +342,5 @@ if __name__ == "__main__":
     market_hr = market_hit_rate(dataset, "valid_eval")
     print(f"Top10 hit {metrics['avg_topk_hit']:.2%} | market baseline {market_hr:.2%}")
 
-    df_pos, _ = predict_positions_for_date(VALID_END, topk=10, model_path=MODEL_PATH)
+    df_pos, _ = predict_positions_for_date(PREDICT_DATE, topk=10, model_path=MODEL_PATH)
     print(df_pos.head(20))
