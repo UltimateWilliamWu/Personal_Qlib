@@ -5,6 +5,7 @@ from itertools import product
 import joblib
 import numpy as np
 import pandas as pd
+import matplotlib.pyplot as plt
 
 from qlib import init as qlib_init
 from qlib.data import D
@@ -23,11 +24,12 @@ TRAIN_START = "2020-01-01"
 VALID_START = "2025-01-01"
 VALID_MID = "2025-08-31"
 VALID_END = "2025-10-24"
+PREDICT_DATE = "2025-11-03"
 
-LGB_PATH = "results/lgb_model_CSI800_ltr_v3.pkl"
-CAT_PATH = "results/catboost_ranker.pkl"
-XGB_PATH = "results/xgb_ranker.pkl"
-WEIGHT_PATH = "results/ensemble_weights.json"
+LGB_PATH = "../models/lgb_model_CSI800_ltr.pkl"
+CAT_PATH = "../models/catboost_ranker.pkl"
+XGB_PATH = "../models/xgb_ranker.pkl"
+WEIGHT_PATH = "../models/ensemble_weights.json"
 
 
 # -------- Helpers --------
@@ -86,6 +88,20 @@ def rank_ic_daily(scores: pd.Series, y: pd.Series):
     df = pd.DataFrame({"score": scores, "ret": y}, index=scores.index)
     ic = df.groupby(level=0).apply(_ic).dropna()
     return float(ic.mean())
+
+
+def topk_stats(scores: pd.Series, y: pd.Series, topk: int = 10):
+    df = pd.DataFrame({"score": scores, "ret": y}, index=scores.index)
+    df = df.dropna()
+
+    def _topk_day(d):
+        s = d.sort_values("score", ascending=False).head(topk)["ret"]
+        return pd.Series({"avg_ret": s.mean(), "hit_rate": (s > 0).mean()})
+
+    topk_daily = df.groupby(level=0).apply(_topk_day)
+    avg_ret = float(topk_daily["avg_ret"].mean())
+    hit_rate = float(topk_daily["hit_rate"].mean())
+    return avg_ret, hit_rate
 
 
 def grid_search_weights(preds: dict, y: pd.Series, step: float = 0.1):
@@ -213,5 +229,39 @@ if __name__ == "__main__":
     print("[ensemble] best weights by IC:", best_w, "IC:", best_ic)
     save_weights(best_w)
 
-    df_pos, _ = predict_positions_for_date(segs["valid_eval"][1], topk=10, weights=best_w, models=models)
+    # compute metrics for each model and ensemble
+    metrics = {"models": {}}
+    for name, series in preds.items():
+        ic = rank_ic_daily(series, pd.Series(y_eval, index=idx_eval))
+        avg_ret, hit_rate = topk_stats(series, pd.Series(y_eval, index=idx_eval), topk=10)
+        metrics["models"][name] = {"ic": ic, "top10_avg_ret": avg_ret, "top10_hit": hit_rate}
+    fused = ensemble_predict(preds, best_w)
+    ic_fused = rank_ic_daily(fused, pd.Series(y_eval, index=idx_eval))
+    avg_ret_fused, hit_rate_fused = topk_stats(fused, pd.Series(y_eval, index=idx_eval), topk=10)
+    metrics["ensemble"] = {
+        "weights": best_w,
+        "ic": ic_fused,
+        "top10_avg_ret": avg_ret_fused,
+        "top10_hit": hit_rate_fused,
+    }
+    os.makedirs(os.path.dirname(WEIGHT_PATH), exist_ok=True)
+    metrics_path = os.path.join(os.path.dirname(WEIGHT_PATH), "ensemble_metrics.json")
+    with open(metrics_path, "w", encoding="utf-8") as f:
+        json.dump(metrics, f, indent=2)
+    print(f"[save] metrics -> {metrics_path}")
+
+    # plot IC bar chart
+    names = list(preds.keys()) + ["ensemble"]
+    ic_vals = [metrics["models"][n]["ic"] for n in preds.keys()] + [metrics["ensemble"]["ic"]]
+    plt.figure(figsize=(6, 4))
+    plt.bar(names, ic_vals, color="#4C72B0")
+    plt.ylabel("RankIC")
+    plt.title("IC (valid_eval)")
+    plt.tight_layout()
+    ic_plot_path = os.path.join(os.path.dirname(WEIGHT_PATH), "ensemble_ic.png")
+    plt.savefig(ic_plot_path)
+    plt.close()
+    print(f"[save] IC plot -> {ic_plot_path}")
+
+    df_pos, _ = predict_positions_for_date(PREDICT_DATE, topk=10, weights=best_w, models=models)
     print(df_pos.head(20))
