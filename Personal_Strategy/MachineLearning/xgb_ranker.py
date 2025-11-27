@@ -19,7 +19,7 @@ LABEL_EXPR = ["Ref($close, -5)/$close - 1"]
 QLIB_DATA_URI = os.path.join("..", "..", "qlib_data", "cn_data")
 INSTRUMENTS = "csi800"
 REGION = "cn"
-MODEL_PATH = "results/xgb_ranker.pkl"
+MODEL_PATH = "../models/xgb_ranker.pkl"
 
 HORIZON = 5
 CV_SPLITS = 3
@@ -180,7 +180,7 @@ def train_model(model_path: str):
                 eval_set=[(X_all[val_idx], y_all[val_idx])],
                 eval_group=[val_group],
                 verbose=False,
-                callbacks=[xgb.callback.EarlyStopping(rounds=100, save_best=True)]
+                early_stopping_rounds=100,
             )
             score = model.best_score if model.best_score is not None else model.evals_result_()["validation_0"]["ndcg@10"][-1]
             scores.append(score)
@@ -197,7 +197,7 @@ def train_model(model_path: str):
         "eval_metric": "ndcg@10",
         "n_estimators": 2000,
         "tree_method": "hist",
-        "device": "cuda" if xgb.core._has_cuda_support() else "cpu",
+        "device": "cuda",
     })
 
     model = xgb.XGBRanker(**best_params)
@@ -205,6 +205,7 @@ def train_model(model_path: str):
         X_all, y_all,
         group=g_all,
         verbose=200,
+        early_stopping_rounds=100,
     )
 
     os.makedirs(os.path.dirname(model_path), exist_ok=True)

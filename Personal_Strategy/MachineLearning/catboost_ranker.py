@@ -19,7 +19,7 @@ LABEL_EXPR = ["Ref($close, -5)/$close - 1"]
 QLIB_DATA_URI = os.path.join("..", "..", "qlib_data", "cn_data")
 INSTRUMENTS = "csi800"
 REGION = "cn"
-MODEL_PATH = "results/catboost_ranker.pkl"
+MODEL_PATH = "../models/catboost_ranker.pkl"
 
 HORIZON = 5
 CV_SPLITS = 3
