@@ -182,8 +182,7 @@ def train_model(model_path: str):
                 eval_group=[val_group],
                 verbose=False,
             )
-            score = model.best_score if model.best_score is not None else model.evals_result_()["validation_0"]["ndcg@10"][-1]
-            scores.append(score)
+            scores.append(model.evals_result_()["validation_0"]["ndcg@10"][-1])
         return float(np.mean(scores))
 
     study = optuna.create_study(direction="maximize", sampler=TPESampler(seed=42))
