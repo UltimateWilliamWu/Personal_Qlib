@@ -255,6 +255,8 @@ def evaluate_on_segment(dataset: DatasetH, model, segment: str = "valid_eval", t
     y_seg = df_seg["label"]
     if isinstance(y_seg, pd.DataFrame):
         y_seg = y_seg.iloc[:, 0]
+    # Debug: label distribution
+    print(f"[debug] label describe ({segment}):\n{pd.Series(y_seg).describe()}")
     # Debug prediction distribution
     preds_debug = model.predict(X_seg)
     print(f"[debug] pred describe ({segment}):\n{pd.Series(preds_debug).describe()}")
@@ -276,6 +278,8 @@ def evaluate_on_segment(dataset: DatasetH, model, segment: str = "valid_eval", t
         return pd.Series({"avg_ret": s.mean(), "hit_rate": (s > 0).mean()})
 
     topk_day = res.groupby(level=0).apply(_topk_stats_one_day)
+    # Debug: topk per-day distribution
+    print(f"[debug] Top{topk} avg_ret describe ({segment}):\n{topk_day['avg_ret'].describe()}")
     avg_topk_ret = float(topk_day["avg_ret"].mean())
     avg_topk_hit = float(topk_day["hit_rate"].mean())
 
