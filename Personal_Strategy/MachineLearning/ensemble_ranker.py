@@ -26,7 +26,7 @@ VALID_MID = "2025-08-31"
 VALID_END = "2025-10-24"
 PREDICT_DATE = "2025-11-03"
 
-LGB_PATH = "../models/lgb_model_CSI800_ltr.pkl"
+LGB_PATH = "../models/lgb_ranker.pkl"
 CAT_PATH = "../models/catboost_ranker.pkl"
 XGB_PATH = "../models/xgb_ranker.pkl"
 WEIGHT_PATH = "../models/ensemble_weights.json"
