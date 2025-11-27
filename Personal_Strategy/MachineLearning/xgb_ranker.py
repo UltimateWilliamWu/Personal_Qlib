@@ -20,6 +20,7 @@ QLIB_DATA_URI = os.path.join("..", "..", "qlib_data", "cn_data")
 INSTRUMENTS = "csi800"
 REGION = "cn"
 MODEL_PATH = "../models/xgb_ranker.pkl"
+DEVICE = "cuda"  # set to "cpu" if your xgboost build lacks GPU
 
 HORIZON = 5
 CV_SPLITS = 3
@@ -169,7 +170,7 @@ def train_model(model_path: str):
             "alpha": trial.suggest_float("alpha", 0.0, 5.0),
             "n_estimators": 1500,
             "tree_method": "hist",
-            "device": "cuda" if xgb.core._has_cuda_support() else "cpu",
+            "device": DEVICE,
         }
         scores = []
         for train_idx, val_idx, train_group, val_group in cv_folds:
@@ -197,7 +198,7 @@ def train_model(model_path: str):
         "eval_metric": "ndcg@10",
         "n_estimators": 2000,
         "tree_method": "hist",
-        "device": "cuda",
+        "device": DEVICE,
     })
 
     model = xgb.XGBRanker(**best_params)
