@@ -120,6 +120,9 @@ def train_model(model_path: str):
     X_train, y_train, g_train = prepare_data(dataset, "train", bins=5)
     print("[prepare] valid_tune...")
     X_valid, y_valid, g_valid = prepare_data(dataset, "valid_tune", bins=5)
+    # Debug info: data quality
+    print(f"[debug] X_train shape {X_train.shape}, nan ratio {np.isnan(X_train).mean():.6f}")
+    print(f"[debug] y_train describe:\n{pd.Series(y_train).describe()}")
 
     def objective(trial):
         params = {
@@ -246,6 +249,9 @@ def evaluate_on_segment(dataset: DatasetH, model, segment: str = "valid_eval", t
     y_seg = df_seg["label"]
     if isinstance(y_seg, pd.DataFrame):
         y_seg = y_seg.iloc[:, 0]
+    # Debug prediction distribution
+    preds_debug = model.predict(X_seg)
+    print(f"[debug] pred describe ({segment}):\n{pd.Series(preds_debug).describe()}")
     pred = model.predict(X_seg)
     res = pd.DataFrame({"pred": pred, "ret": y_seg.values}, index=df_seg.index)
 
