@@ -10,14 +10,14 @@ from qlib import init as qlib_init
 from qlib.data import D
 from qlib.data.dataset import DatasetH
 from qlib.data.dataset.handler import DataHandlerLP
-from qlib.contrib.data.handler import Alpha158
+from qlib.contrib.data.handler import Alpha360
 
 # ========= Config =========
 LABEL_EXPR = ["Ref($close, -5)/$close - 1"]
 QLIB_DATA_URI = os.path.join("..", "..", "qlib_data", "cn_data")
 INSTRUMENTS = "csi800"
 REGION = "cn"
-MODEL_PATH = "../models/lgb_model_CSI800_ltr.pkl"
+MODEL_PATH = "../models/lgb_ranker.pkl"
 
 HORIZON = 5  # future 5-day return
 
@@ -96,7 +96,7 @@ def prepare_data(dataset: DatasetH, segment: str, bins: int = 5):
 # ========= Model training =========
 def build_handler(end_time: str):
     segs = safe_segments()
-    handler = Alpha158(
+    handler = Alpha360(
         start_time=TRAIN_START,
         end_time=end_time,
         instruments=INSTRUMENTS,
