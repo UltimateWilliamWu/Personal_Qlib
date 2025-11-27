@@ -181,7 +181,6 @@ def train_model(model_path: str):
                 eval_set=[(X_all[val_idx], y_all[val_idx])],
                 eval_group=[val_group],
                 verbose=False,
-                early_stopping_rounds=100,
             )
             score = model.best_score if model.best_score is not None else model.evals_result_()["validation_0"]["ndcg@10"][-1]
             scores.append(score)
@@ -206,7 +205,6 @@ def train_model(model_path: str):
         X_all, y_all,
         group=g_all,
         verbose=200,
-        early_stopping_rounds=100,
     )
 
     os.makedirs(os.path.dirname(model_path), exist_ok=True)
